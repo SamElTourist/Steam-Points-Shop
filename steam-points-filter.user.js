@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Steam Points Shop Filter (ElTourist)
 // @namespace    eltourist
-// @version      1.3.1
+// @version      1.4.0
 // @description  Filter the Steam Points Shop by type, animated/still, colour, price, game and name.
-// @author       ElTourist (CaliMali)
-// @homepageURL  https://github.com/CaliMali/Steam-points-store-filter
-// @supportURL   https://github.com/CaliMali/Steam-points-store-filter/issues
-// @updateURL    https://raw.githubusercontent.com/CaliMali/Steam-points-store-filter/main/steam-points-filter.user.js
-// @downloadURL  https://raw.githubusercontent.com/CaliMali/Steam-points-store-filter/main/steam-points-filter.user.js
+// @author       ElTourist (SamElTourist)
+// @homepageURL  https://github.com/SamElTourist/Steam-points-store-filter
+// @supportURL   https://github.com/SamElTourist/Steam-points-store-filter/issues
+// @updateURL    https://raw.githubusercontent.com/SamElTourist/Steam-points-store-filter/main/steam-points-filter.user.js
+// @downloadURL  https://raw.githubusercontent.com/SamElTourist/Steam-points-store-filter/main/steam-points-filter.user.js
 // @license      MIT
 // @match        https://store.steampowered.com/points/*
 // @grant        none
@@ -71,7 +71,7 @@
   #spf-btn{position:fixed;right:22px;bottom:22px;z-index:99998;background:linear-gradient(135deg,#1a9fff,#7b2ff7);
     color:#fff;border:0;border-radius:24px;padding:12px 18px;font:600 14px "Motiva Sans",Arial;cursor:pointer;
     box-shadow:0 6px 20px rgba(0,0,0,.5)}
-  #spf{position:fixed;inset:0;z-index:99999;background:rgba(10,14,20,.97);color:#dcdedf;display:none;
+  #spf{position:fixed;inset:0;z-index:99999;background:#0a0e14;color:#dcdedf;display:none;
     font:13px "Motiva Sans",Arial,sans-serif}
   #spf.open{display:flex}
   #spf aside{width:290px;flex:none;padding:16px;overflow:auto;background:#171d25;border-right:1px solid #2a3340}
@@ -215,12 +215,42 @@
     apply();
   });
 
-  btn.addEventListener('click', () => {
+  // While the panel is open, hide the Steam page behind it so the browser stops
+  // drawing and animating it (its GIFs, videos and carousels). Restored on close.
+  const hiddenPage = [];
+  function suspendSteamPage() {
+    for (const el of document.body.children) {
+      if (el === root || el === btn || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+      hiddenPage.push([el, el.style.getPropertyValue('display'), el.style.getPropertyPriority('display')]);
+      el.querySelectorAll('video').forEach(v => { if (!v.paused) { v.pause(); v.dataset.spfResume = '1'; } });
+      el.style.setProperty('display', 'none', 'important'); // beats Steam's own !important rules
+    }
+    document.documentElement.style.overflow = 'hidden';
+  }
+  function resumeSteamPage() {
+    for (const [el, disp, prio] of hiddenPage.splice(0)) {
+      if (disp) el.style.setProperty('display', disp, prio); else el.style.removeProperty('display');
+      el.querySelectorAll('video[data-spf-resume]').forEach(v => { delete v.dataset.spfResume; v.play().catch(() => {}); });
+    }
+    document.documentElement.style.overflow = '';
+  }
+  function openPanel() {
+    if (root.classList.contains('open')) return;
     root.classList.add('open');
-    if (!S.items.length) loadTypes(); else pump(); // resume colour checking
-  });
-  $('spf-x').addEventListener('click', () => root.classList.remove('open'));
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') root.classList.remove('open'); });
+    btn.style.display = 'none';
+    suspendSteamPage();
+    if (!S.items.length) loadTypes(); else { pump(); scheduleVideos(); } // resume colour checking + previews
+  }
+  function closePanel() {
+    if (!root.classList.contains('open')) return;
+    root.classList.remove('open');
+    btn.style.display = '';
+    for (const v of root.querySelectorAll('video')) v.pause(); // stop previews too
+    resumeSteamPage();
+  }
+  btn.addEventListener('click', openPanel);
+  $('spf-x').addEventListener('click', closePanel);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
   $('spf-load').addEventListener('click', loadTypes);
 
   // ---------- video previews ----------
@@ -289,15 +319,18 @@
         S.items.push(...defs);
         got += (r.definitions || []).length; total = r.total_count ?? total;
         cursor = r.next_cursor && (r.definitions || []).length ? r.next_cursor : '';
-        if (got % 5000 < 1000) apply(); // refresh grid now and then while loading big types
+        if (got === (r.definitions || []).length) apply(); // show the first batch right away
       } while (cursor);
       S.loadedTypes.add(cls);
+      apply(true);
     }
     $('spf-load').disabled = false;
     $('spf-loadstat').textContent = `Loaded ${S.items.length.toLocaleString()} items.`;
-    await loadAppNames();
     queueColors();
-    apply();
+    apply(true);
+    await loadAppNames();   // game names fill in afterwards
+    S.pageKey = null;       // force the current page to redraw with names
+    apply(true);
   }
 
   async function loadAppNames() {
