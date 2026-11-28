@@ -16,12 +16,13 @@ Updates install automatically through Tampermonkey.
 
 - **Type:** Avatars, Avatar Frames, Backgrounds, Mini-Profiles, Stickers, Chat Effects, Emoticons, Keyboards, Startup Movies
 - **Motion:** show only animated or only still items
-- **Colour:** 12 colours with a "minimum share" slider, plus sorting by "most of this colour"
+- **Colour:** 12 colours plus a **black & white** swatch, with a "minimum share" slider, **Together / Any** mode for multi-colour picks, and sorting by "most of this colour"
 - **Price:** minimum and maximum points
 - **Search:** by item name or game name
 - **Sort:** newest, oldest, price, name or colour match
 - **Live previews:** animated avatars, frames and stickers move, and animated backgrounds and mini-profiles play as muted previews (hover over any card to play it)
 - **One click to buy:** each card opens that item's own Points Shop page
+- **18+ content filter:** hide, show, or show only adult items (uses Steam's own maturity descriptors and keyword detection)
 - **Performance settings:** items per page, colour-check speed, and how many video previews play at once
 
 ## How the colour filter works

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam Points Shop Filter (ElTourist)
 // @namespace    eltourist
-// @version      1.4.0
+// @version      1.5.0
 // @description  Filter the Steam Points Shop by type, animated/still, colour, price, game and name.
 // @author       ElTourist (SamElTourist)
 // @homepageURL  https://github.com/SamElTourist/Steam-points-store-filter
@@ -23,7 +23,7 @@
   const API = 'https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/';
   const APPS_API = 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/';
   const IMG = 'https://shared.akamai.steamstatic.com/community_assets/images/items/';
-  const CACHE_KEY = 'spf_colors_v1';
+  const CACHE_KEY = 'spf_colors_v2'; // v2: better black / white / grey detection
 
   const TYPES = [
     { cls: 15, label: 'Avatars' },
@@ -52,10 +52,12 @@
     items: [],            // loaded definitions
     loadedTypes: new Set(),
     apps: {},             // appid -> name
+    adultApps: new Set(), // games Steam labels 'Adult Only Sexual Content' / 'Frequent Nudity or Sexual Content'
+    adultHidden: 0,
     colors: loadCache(),  // defid -> {color: pct}
     queue: [], analyzing: 0,
     filtered: [], page: 0, pageKey: null,
-    f: { types: new Set([15, 14]), motion: 'all', colors: new Set(), minPct: 25,
+    f: { types: new Set([15, 14]), motion: 'all', colors: new Set(), colorMode: 'together', minPct: 25,
          min: '', max: '', q: '', sort: 'new' },
   };
 
@@ -84,6 +86,9 @@
   #spf .chip small{opacity:.7}
   #spf .sw{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid #2a3340;box-sizing:border-box}
   #spf .sw.on{border:3px solid #fff;box-shadow:0 0 0 2px #1a9fff}
+  #spf .sw.bw{background:linear-gradient(135deg,#111 50%,#f5f5f5 50%)}
+  #spf .mode{margin-top:8px}
+  #spf .mode .chip{padding:3px 9px;font-size:12px}
   #spf input[type=text],#spf input[type=number],#spf select{width:100%;box-sizing:border-box;background:#0e141b;
     color:#fff;border:1px solid #2a3340;border-radius:4px;padding:6px 8px}
   #spf .row{display:flex;gap:8px}
@@ -108,6 +113,8 @@
   #spf .dots{display:flex;gap:2px}
   #spf .dots i{width:10px;height:10px;border-radius:50%;display:block;border:1px solid #0006}
   #spf .tag{background:#2a3340;border-radius:3px;padding:1px 5px}
+  #spf .nsfw{background:#c62828;color:#fff;border-radius:3px;padding:0 4px;font-size:10px;font-weight:700;margin-right:5px;vertical-align:1px}
+  #spf #spf-adult .chip.on[data-v="only"]{background:#c62828}
   #spf .x{position:absolute;right:18px;top:12px;font-size:22px;cursor:pointer;color:#8f98a0}
   #spf .empty{color:#8f98a0;padding:40px;text-align:center}
   #spf .pager{display:none;align-items:center;justify-content:center;gap:14px;margin:12px 0}
@@ -135,8 +142,17 @@
         <span class="chip on" data-v="all">All</span><span class="chip" data-v="anim">Animated</span><span class="chip" data-v="still">Still</span>
       </div>
       <h3>Colour</h3><div class="chips" id="spf-colors"></div>
+      <div class="chips mode" id="spf-cmode" title="When you pick more than one colour">
+        <span class="stat" style="margin:0 4px 0 0">Several colours:</span>
+        <span class="chip on" data-v="together" title="The picked colours must add up to the % below, and each must be clearly present">Together</span>
+        <span class="chip" data-v="any" title="Any one of the picked colours reaches the % below">Any</span>
+      </div>
       <div class="stat">Min. share of colour: <b id="spf-pctv">25%</b>
         <input type="range" id="spf-pct" min="5" max="80" step="5" value="25" style="width:100%"></div>
+      <h3>18+ content</h3>
+      <div class="chips" id="spf-adult" title="Uses Steam's own maturity labels for each game, plus obvious words in item and game names">
+        <span class="chip" data-v="hide">Hide</span><span class="chip" data-v="show">Show</span><span class="chip" data-v="only">Only 18+</span>
+      </div>
       <h3>Price (points)</h3>
       <div class="row"><input type="number" id="spf-min" placeholder="Min"><input type="number" id="spf-max" placeholder="Max"></div>
       <h3>Search name / game</h3><input type="text" id="spf-q" placeholder="e.g. cyber, Halloween, Portal">
@@ -187,7 +203,13 @@
 
   // colour swatches
   $('spf-colors').innerHTML = COLOR_KEYS.map(k =>
-    `<span class="sw" data-k="${k}" title="${k}" style="background:${COLORS[k]}"></span>`).join('');
+    `<span class="sw" data-k="${k}" title="${k}" style="background:${COLORS[k]}"></span>`).join('') +
+    `<span class="sw bw" data-k="bw" title="Black & white: mostly black, white and grey, with both black and white in it"></span>`;
+  $('spf-cmode').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    root.querySelectorAll('#spf-cmode .chip').forEach(x => x.classList.toggle('on', x === c));
+    S.f.colorMode = c.dataset.v; apply();
+  });
   $('spf-colors').addEventListener('click', e => {
     const s = e.target.closest('.sw'); if (!s) return;
     const k = s.dataset.k;
@@ -207,7 +229,8 @@
   let qT; $('spf-q').addEventListener('input', e => { clearTimeout(qT); qT = setTimeout(() => { S.f.q = e.target.value.trim().toLowerCase(); apply(); }, 200); });
   $('spf-sort').addEventListener('change', e => { S.f.sort = e.target.value; apply(); });
   $('spf-reset').addEventListener('click', () => {
-    S.f.motion = 'all'; S.f.colors.clear(); S.f.minPct = 25; S.f.min = S.f.max = S.f.q = ''; S.f.sort = 'new';
+    S.f.motion = 'all'; S.f.colors.clear(); S.f.colorMode = 'together'; S.f.minPct = 25;
+    root.querySelectorAll('#spf-cmode .chip').forEach(x => x.classList.toggle('on', x.dataset.v === 'together')); S.f.min = S.f.max = S.f.q = ''; S.f.sort = 'new';
     root.querySelectorAll('#spf-motion .chip').forEach(x => x.classList.toggle('on', x.dataset.v === 'all'));
     root.querySelectorAll('.sw').forEach(x => x.classList.remove('on'));
     $('spf-pct').value = 25; $('spf-pctv').textContent = '25%';
@@ -289,6 +312,14 @@
   // ---------- performance settings (remembered) ----------
   const pref = (k, def) => { try { const v = localStorage.getItem(k); return v === null ? def : +v; } catch { return def; } };
   const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const ADULT_MODES = ['hide', 'show', 'only'];
+  S.f.adult = (() => { try { const v = localStorage.getItem('spf_adult'); return ADULT_MODES.includes(v) ? v : 'hide'; } catch { return 'hide'; } })();
+  const syncAdult = () => root.querySelectorAll('#spf-adult .chip').forEach(x => x.classList.toggle('on', x.dataset.v === S.f.adult));
+  syncAdult();
+  $('spf-adult').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    S.f.adult = c.dataset.v; syncAdult(); setPref('spf_adult', S.f.adult); apply();
+  });
   let pageSize = pref('spf_pagesize', 48);
   let colorSpeed = pref('spf_colorspeed', 6);
   $('spf-pagesize').value = String(pageSize);
@@ -319,14 +350,13 @@
         S.items.push(...defs);
         got += (r.definitions || []).length; total = r.total_count ?? total;
         cursor = r.next_cursor && (r.definitions || []).length ? r.next_cursor : '';
-        if (got === (r.definitions || []).length) apply(); // show the first batch right away
+        apply(got !== (r.definitions || []).length); // show results (and start colour checks) as pages arrive
       } while (cursor);
       S.loadedTypes.add(cls);
       apply(true);
     }
     $('spf-load').disabled = false;
     $('spf-loadstat').textContent = `Loaded ${S.items.length.toLocaleString()} items.`;
-    queueColors();
     apply(true);
     await loadAppNames();   // game names fill in afterwards
     S.pageKey = null;       // force the current page to redraw with names
@@ -340,9 +370,16 @@
       const input = { ids: chunk.map(appid => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: {} };
       try {
         const j = await (await fetch(APPS_API + '?input_json=' + encodeURIComponent(JSON.stringify(input)))).json();
-        for (const it of j.response?.store_items || []) if (it.name) S.apps[it.appid || it.id] = it.name;
+        for (const it of j.response?.store_items || []) {
+          const id = it.appid || it.id;
+          if (it.name) S.apps[id] = it.name;
+          // 3 = Adult Only Sexual Content, 4 = Frequent Nudity or Sexual Content
+          // (1 = "Some Nudity" is skipped: it also tags mainstream games like The Witcher 3 or Cyberpunk 2077)
+          if ((it.content_descriptorids || []).some(x => x === 3 || x === 4)) S.adultApps.add(id);
+        }
       } catch {}
       chunk.forEach(a => { if (!(a in S.apps)) S.apps[a] = 'App ' + a; });
+      apply(true);
     }
   }
 
@@ -361,9 +398,11 @@
     return f ? IMG + d.appid + '/' + f : null;
   }
 
-  function queueColors() {
-    S.queue = S.items.filter(d => !S.colors[d.defid] && analysisUrl(d));
-    S.queueTotal = S.queue.length;
+  // Only the items that match the current non-colour filters get colour-checked (a background
+  // image is ~120 KB, so checking all 64k backgrounds would be ~7 GB). apply() rebuilds this queue.
+  const inflight = new Set(), failed = new Set();
+  function queueColors(basic) {
+    S.queue = basic.filter(d => !S.colors[d.defid] && !inflight.has(d.defid) && !failed.has(d.defid) && analysisUrl(d));
     pump();
   }
 
@@ -371,9 +410,10 @@
     // colour checking pauses while the panel is closed, so the normal shop isn't slowed down
     while (root.classList.contains('open') && S.analyzing < colorSpeed && S.queue.length) {
       const d = S.queue.shift();
-      S.analyzing++;
-      analyze(d).catch(() => {}).finally(() => {
-        S.analyzing--;
+      if (S.colors[d.defid] || inflight.has(d.defid)) continue;
+      S.analyzing++; inflight.add(d.defid);
+      analyze(d).catch(() => failed.add(d.defid)).finally(() => {
+        S.analyzing--; inflight.delete(d.defid);
         updateColorStat();
         // refresh the results now and then while colours come in (at most every 2 s)
         if (S.f.colors.size && Date.now() - (S.lastLive || 0) > 2000) { S.lastLive = Date.now(); apply(true); }
@@ -397,24 +437,28 @@
       counts[bucket(px[i], px[i + 1], px[i + 2])]++; n++;
     }
     const out = {};
-    if (n) for (const k of COLOR_KEYS) { const p = Math.round(counts[k] * 100 / n); if (p >= 3) out[k] = p; }
+    if (n) for (const k of COLOR_KEYS) { const p = Math.round(counts[k] * 100 / n); if (p >= 1) out[k] = p; }
     S.colors[d.defid] = out;
     saveCache();
   }
 
   function bucket(r, g, b) {
     r /= 255; g /= 255; b /= 255;
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, dlt = mx - mn;
-    const s = dlt === 0 ? 0 : dlt / (1 - Math.abs(2 * l - 1));
-    if (l < 0.1) return 'black';
-    if (l > 0.93) return 'white';
-    if (s < 0.18) return l < 0.25 ? 'black' : l > 0.8 ? 'white' : 'gray';
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), dlt = mx - mn, l = (mx + mn) / 2;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;   // perceived brightness
+    // Neutral (black / white / grey) is decided by chroma (max - min), which, unlike HSL
+    // saturation, doesn't blow up for very dark or very light pixels.
+    if (mx < 0.13 || (lum < 0.10 && dlt < 0.20)) return 'black';
+    if (lum > 0.90 && dlt < 0.16) return 'white';
+    if (dlt < 0.10 || (dlt < 0.14 && (lum < 0.22 || lum > 0.80))) {
+      return lum < 0.22 ? 'black' : lum > 0.78 ? 'white' : 'gray';
+    }
     let h;
     if (mx === r) h = 60 * (((g - b) / dlt) % 6);
     else if (mx === g) h = 60 * ((b - r) / dlt + 2);
     else h = 60 * ((r - g) / dlt + 4);
     if (h < 0) h += 360;
-    if (h >= 15 && h < 45 && l < 0.4) return 'brown';
+    if (h >= 12 && h < 45 && l < 0.42 && mx < 0.65) return 'brown';
     if (h < 15 || h >= 345) return 'red';
     if (h < 40) return 'orange';
     if (h < 66) return 'yellow';
@@ -426,18 +470,43 @@
   }
 
   function updateColorStat() {
-    const total = S.items.length;
-    const done = S.items.filter(d => S.colors[d.defid]).length;
-    $('spf-colorstat').textContent = total ? `Colours analysed: ${done.toLocaleString()} / ${total.toLocaleString()}` +
+    const list = S.basicList || [];
+    const total = list.length;
+    let done = 0; for (const d of list) if (S.colors[d.defid]) done++;
+    $('spf-colorstat').textContent = total ? `Colours checked for these filters: ${done.toLocaleString()} / ${total.toLocaleString()}` +
       (S.queue.length || S.analyzing ? ' (running…)' : ' ✓') : '';
     $('spf-colorbar').style.width = total ? (done * 100 / total) + '%' : '0';
   }
 
   // ---------- filtering & rendering ----------
+  // share (0-100) of one swatch in an item; 'bw' = black + white + grey, only if both black and white are present
+  function share(c, k) {
+    if (k !== 'bw') return c[k] || 0;
+    const bk = c.black || 0, wh = c.white || 0;
+    return (bk >= 8 && wh >= 8) ? bk + wh + (c.gray || 0) : 0;
+  }
   function colorScore(d) {
     const c = S.colors[d.defid]; if (!c) return -1;
-    let best = 0; for (const k of S.f.colors) best = Math.max(best, c[k] || 0);
-    return best;
+    const keys = [...S.f.colors];
+    if (S.f.colorMode === 'any' || keys.length === 1) {
+      let best = 0; for (const k of keys) best = Math.max(best, share(c, k));
+      return best;
+    }
+    // Together: every picked colour must be clearly there, and together they must cover the image
+    const parts = new Set();
+    for (const k of keys) {
+      if (share(c, k) < 8) return 0;
+      (k === 'bw' ? ['black', 'white', 'gray'] : [k]).forEach(x => parts.add(x));
+    }
+    let sum = 0; for (const k of parts) sum += c[k] || 0;
+    return Math.min(100, sum);
+  }
+
+  const ADULT_WORDS = /\b(sex|sexy|lust|lusty|xxx|nsfw|hentai|porn|porno|nude|nudes|naked|erotic|erotica|milf|horny|fetish|bdsm|orgasm|whore|cum|lewd|uncensored)\b|18\+|🔞/i;
+  function isAdult(d) {
+    if (S.adultApps.has(d.appid)) return true;
+    const c = d.community_item_data;
+    return ADULT_WORDS.test((c.item_title || c.item_name || '') + ' ' + (S.apps[d.appid] || ''));
   }
 
   // every filter except colour
@@ -454,12 +523,19 @@
       const hay = ((d.community_item_data.item_title || d.community_item_data.item_name || '') + ' ' + (S.apps[d.appid] || '')).toLowerCase();
       if (!hay.includes(f.q)) return false;
     }
+    if (f.adult !== 'show') {
+      const adult = isAdult(d);
+      if (f.adult === 'hide' && adult) { S.adultHidden++; return false; }
+      if (f.adult === 'only' && !adult) return false;
+    }
     return true;
   }
 
   function apply(keepScroll) {
     const f = S.f;
+    S.adultHidden = 0;
     const basic = S.items.filter(matchesBasic);
+    const adultHidden = S.adultHidden;
     let list = f.colors.size ? basic.filter(d => colorScore(d) >= f.minPct) : basic;
     const title = d => (d.community_item_data.item_title || d.community_item_data.item_name || '').toLowerCase();
     const sorts = {
@@ -473,15 +549,14 @@
     list.sort(sorts[f.sort] || sorts.new);
     S.filtered = list;
 
-    // colour-check what you're currently looking at first (current types + other filters, ignoring colour)
-    if (S.queue.length) {
-      const pri = d => f.types.has(d.community_item_class) ? (matchesBasic(d) ? 2 : 1) : 0;
-      S.queue.sort((a, b) => pri(b) - pri(a));
-    }
+    // colour-check exactly what matches the other filters, in the order it's shown
+    S.basicList = basic;
+    queueColors(basic);
 
     const pending = f.colors.size ? basic.filter(d => !S.colors[d.defid]).length : 0;
     $('spf-count').textContent = `${list.length.toLocaleString()} matching items` +
-      (pending ? ` · ${pending.toLocaleString()} still being colour-checked, more may appear` : '');
+      (pending ? ` · ${pending.toLocaleString()} still being colour-checked, more may appear` : '') +
+      (f.adult === 'hide' && adultHidden ? ` · ${adultHidden.toLocaleString()} hidden as 18+` : '');
 
     if (!keepScroll) S.page = 0;
     renderPage(!keepScroll);
@@ -546,8 +621,9 @@
     const dots = cols ? Object.entries(cols).sort((x, y) => y[1] - x[1]).slice(0, 4)
       .map(([k, p]) => `<i title="${k} ${p}%" style="background:${COLORS[k]}"></i>`).join('') : '';
     const name = esc(c.item_title || c.item_name || 'Untitled');
+    const badge = S.f.adult !== 'hide' && isAdult(d) ? '<span class="nsfw">18+</span>' : '';
     a.innerHTML = `<div class="thumb">${media}</div>
-      <div class="info"><div class="nm" title="${name}">${name}</div>
+      <div class="info"><div class="nm" title="${name}">${badge}${name}</div>
       <div class="gm">${esc(S.apps[d.appid] || '')}</div>
       <div class="meta"><span class="pts">${(+d.point_cost).toLocaleString()} pts</span>
       <span class="tag" title="${c.animated ? 'Animated' : 'Still'}">${SHORT[cls] || 'Item'}${c.animated ? ' ▶' : ''}</span><span class="dots">${dots}</span></div></div>`;
