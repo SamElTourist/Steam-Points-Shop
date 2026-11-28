@@ -1,0 +1,531 @@
+// ==UserScript==
+// @name         Steam Points Shop Filter (ElTourist)
+// @namespace    eltourist
+// @version      1.3.1
+// @description  Filter the Steam Points Shop by type, animated/still, colour, price, game and name.
+// @author       ElTourist (CaliMali)
+// @homepageURL  https://github.com/CaliMali/Steam-points-store-filter
+// @supportURL   https://github.com/CaliMali/Steam-points-store-filter/issues
+// @updateURL    https://raw.githubusercontent.com/CaliMali/Steam-points-store-filter/main/steam-points-filter.user.js
+// @downloadURL  https://raw.githubusercontent.com/CaliMali/Steam-points-store-filter/main/steam-points-filter.user.js
+// @license      MIT
+// @match        https://store.steampowered.com/points/*
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.__spfLoaded) return;
+  window.__spfLoaded = true;
+
+  // ---------- config ----------
+  const API = 'https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/';
+  const APPS_API = 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/';
+  const IMG = 'https://shared.akamai.steamstatic.com/community_assets/images/items/';
+  const CACHE_KEY = 'spf_colors_v1';
+
+  const TYPES = [
+    { cls: 15, label: 'Avatars' },
+    { cls: 14, label: 'Avatar Frames' },
+    { cls: 3, label: 'Backgrounds' },
+    { cls: 13, label: 'Mini-Profiles' },
+    { cls: 11, label: 'Stickers' },
+    { cls: 12, label: 'Chat Effects' },
+    { cls: 4, label: 'Emoticons' },
+    { cls: 16, label: 'Keyboards' },
+    { cls: 17, label: 'Startup Movies' },
+  ];
+  const TYPE_NAME = Object.fromEntries(TYPES.map(t => [t.cls, t.label.replace(/s$/, '')]));
+  const STILL_IS_LARGE = new Set([15, 14, 11]); // avatar, frame, sticker
+  const SHORT = { 15: 'Avatar', 14: 'Frame', 3: 'BG', 13: 'Mini', 11: 'Sticker', 12: 'Effect', 4: 'Emote', 16: 'Keys', 17: 'Movie' };
+
+  const COLORS = {
+    red: '#e53935', orange: '#fb8c00', yellow: '#fdd835', green: '#43a047',
+    teal: '#00acc1', blue: '#1e88e5', purple: '#8e24aa', pink: '#ec407a',
+    brown: '#795548', black: '#111111', gray: '#8a8a8a', white: '#f5f5f5',
+  };
+  const COLOR_KEYS = Object.keys(COLORS);
+
+  // ---------- state ----------
+  const S = {
+    items: [],            // loaded definitions
+    loadedTypes: new Set(),
+    apps: {},             // appid -> name
+    colors: loadCache(),  // defid -> {color: pct}
+    queue: [], analyzing: 0,
+    filtered: [], page: 0, pageKey: null,
+    f: { types: new Set([15, 14]), motion: 'all', colors: new Set(), minPct: 25,
+         min: '', max: '', q: '', sort: 'new' },
+  };
+
+  function loadCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); } catch { return {}; } }
+  let saveT;
+  function saveCache() {
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(S.colors)); } catch {} }, 1500);
+  }
+
+  // ---------- styles ----------
+  const css = `
+  #spf-btn{position:fixed;right:22px;bottom:22px;z-index:99998;background:linear-gradient(135deg,#1a9fff,#7b2ff7);
+    color:#fff;border:0;border-radius:24px;padding:12px 18px;font:600 14px "Motiva Sans",Arial;cursor:pointer;
+    box-shadow:0 6px 20px rgba(0,0,0,.5)}
+  #spf{position:fixed;inset:0;z-index:99999;background:rgba(10,14,20,.97);color:#dcdedf;display:none;
+    font:13px "Motiva Sans",Arial,sans-serif}
+  #spf.open{display:flex}
+  #spf aside{width:290px;flex:none;padding:16px;overflow:auto;background:#171d25;border-right:1px solid #2a3340}
+  #spf main{flex:1;overflow:auto;padding:16px}
+  #spf h2{margin:0 0 12px;font-size:18px;color:#fff}
+  #spf h3{margin:16px 0 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8f98a0}
+  #spf .chips{display:flex;flex-wrap:wrap;gap:6px}
+  #spf .chip{padding:5px 10px;border-radius:14px;background:#2a3340;cursor:pointer;user-select:none;border:1px solid transparent}
+  #spf .chip.on{background:#1a9fff;color:#fff}
+  #spf .chip small{opacity:.7}
+  #spf .sw{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid #2a3340;box-sizing:border-box}
+  #spf .sw.on{border:3px solid #fff;box-shadow:0 0 0 2px #1a9fff}
+  #spf input[type=text],#spf input[type=number],#spf select{width:100%;box-sizing:border-box;background:#0e141b;
+    color:#fff;border:1px solid #2a3340;border-radius:4px;padding:6px 8px}
+  #spf .row{display:flex;gap:8px}
+  #spf button.act{width:100%;margin-top:10px;padding:9px;border:0;border-radius:4px;background:#1a9fff;color:#fff;
+    font-weight:600;cursor:pointer}
+  #spf button.ghost{background:#2a3340}
+  #spf .stat{margin-top:12px;color:#8f98a0;line-height:1.5}
+  #spf .bar{height:4px;background:#2a3340;border-radius:2px;margin-top:4px;overflow:hidden}
+  #spf .bar i{display:block;height:100%;background:#1a9fff;width:0}
+  #spf .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+  #spf .card{background:#1e2530;border-radius:6px;overflow:hidden;cursor:pointer;text-decoration:none;color:inherit;
+    display:block;transition:transform .1s}
+  #spf .card:hover{transform:translateY(-2px);outline:1px solid #1a9fff}
+  #spf .thumb{height:150px;display:flex;align-items:center;justify-content:center;background:#0e141b;overflow:hidden}
+  #spf .thumb img,#spf .thumb video{max-width:100%;max-height:100%;object-fit:contain}
+  #spf .wide .thumb img,#spf .wide .thumb video{width:100%;height:100%;object-fit:cover}
+  #spf .info{padding:8px}
+  #spf .nm{color:#fff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #spf .gm{color:#8f98a0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #spf .meta{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:5px;font-size:11px;white-space:nowrap}
+  #spf .pts{color:#5dd0ff;font-weight:600}
+  #spf .dots{display:flex;gap:2px}
+  #spf .dots i{width:10px;height:10px;border-radius:50%;display:block;border:1px solid #0006}
+  #spf .tag{background:#2a3340;border-radius:3px;padding:1px 5px}
+  #spf .x{position:absolute;right:18px;top:12px;font-size:22px;cursor:pointer;color:#8f98a0}
+  #spf .empty{color:#8f98a0;padding:40px;text-align:center}
+  #spf .pager{display:none;align-items:center;justify-content:center;gap:14px;margin:12px 0}
+  #spf .pager button{background:#2a3340;color:#fff;border:0;border-radius:4px;padding:7px 14px;cursor:pointer;font-weight:600}
+  #spf .pager button:hover:not(:disabled){background:#1a9fff}
+  #spf .pager button:disabled{opacity:.35;cursor:default}
+  #spf .pg-info{color:#8f98a0;min-width:110px;text-align:center}
+  `;
+  document.head.appendChild(Object.assign(document.createElement('style'), { textContent: css }));
+
+  // ---------- UI ----------
+  const btn = Object.assign(document.createElement('button'), { id: 'spf-btn', textContent: '🎨 Filter Shop' });
+  document.body.appendChild(btn);
+
+  const root = document.createElement('div');
+  root.id = 'spf';
+  root.innerHTML = `
+    <aside>
+      <h2>Points Shop Filter</h2>
+      <h3>Type</h3><div class="chips" id="spf-types"></div>
+      <button class="act" id="spf-load">Load selected types</button>
+      <div class="stat" id="spf-loadstat"></div>
+      <h3>Motion</h3>
+      <div class="chips" id="spf-motion">
+        <span class="chip on" data-v="all">All</span><span class="chip" data-v="anim">Animated</span><span class="chip" data-v="still">Still</span>
+      </div>
+      <h3>Colour</h3><div class="chips" id="spf-colors"></div>
+      <div class="stat">Min. share of colour: <b id="spf-pctv">25%</b>
+        <input type="range" id="spf-pct" min="5" max="80" step="5" value="25" style="width:100%"></div>
+      <h3>Price (points)</h3>
+      <div class="row"><input type="number" id="spf-min" placeholder="Min"><input type="number" id="spf-max" placeholder="Max"></div>
+      <h3>Search name / game</h3><input type="text" id="spf-q" placeholder="e.g. cyber, Halloween, Portal">
+      <h3>Sort</h3>
+      <select id="spf-sort">
+        <option value="new">Newest first</option><option value="old">Oldest first</option>
+        <option value="cheap">Price: low → high</option><option value="dear">Price: high → low</option>
+        <option value="name">Name A → Z</option><option value="color">Most of selected colour</option>
+      </select>
+      <h3>Performance</h3>
+      <div class="stat" style="margin-top:0">Items per page</div>
+      <select id="spf-pagesize">
+        <option value="24">24</option><option value="48">48</option><option value="96">96</option><option value="200">200</option>
+      </select>
+      <div class="stat" style="margin-top:8px">Colour-check speed</div>
+      <select id="spf-colorspeed">
+        <option value="2">Slow (lightest)</option><option value="6">Normal</option><option value="12">Fast</option>
+      </select>
+      <div class="stat" style="margin-top:8px">Video previews playing at once</div>
+      <select id="spf-maxplay">
+        <option value="0">Hover only</option><option value="4">4</option><option value="6">6</option>
+        <option value="10">10</option><option value="16">16 (fast PC / connection)</option>
+      </select>
+      <button class="act ghost" id="spf-reset">Reset filters</button>
+      <div class="stat" id="spf-colorstat"></div>
+      <div class="bar"><i id="spf-colorbar"></i></div>
+    </aside>
+    <main>
+      <span class="x" id="spf-x" title="Close (Esc)">✕</span>
+      <div class="stat" id="spf-count" style="margin:0 0 8px"></div>
+      <div class="pager"><button class="pg-prev">◀ Prev</button><span class="pg-info"></span><button class="pg-next">Next ▶</button></div>
+      <div class="grid" id="spf-grid"></div>
+      <div class="pager"><button class="pg-prev">◀ Prev</button><span class="pg-info"></span><button class="pg-next">Next ▶</button></div>
+    </main>`;
+  document.body.appendChild(root);
+  const $ = id => root.querySelector('#' + id);
+
+  // type chips
+  $('spf-types').innerHTML = TYPES.map(t =>
+    `<span class="chip ${S.f.types.has(t.cls) ? 'on' : ''}" data-c="${t.cls}">${t.label}</span>`).join('');
+  $('spf-types').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    const cls = +c.dataset.c;
+    S.f.types.has(cls) ? S.f.types.delete(cls) : S.f.types.add(cls);
+    c.classList.toggle('on');
+    apply();
+  });
+
+  // colour swatches
+  $('spf-colors').innerHTML = COLOR_KEYS.map(k =>
+    `<span class="sw" data-k="${k}" title="${k}" style="background:${COLORS[k]}"></span>`).join('');
+  $('spf-colors').addEventListener('click', e => {
+    const s = e.target.closest('.sw'); if (!s) return;
+    const k = s.dataset.k;
+    S.f.colors.has(k) ? S.f.colors.delete(k) : S.f.colors.add(k);
+    s.classList.toggle('on');
+    apply();
+  });
+
+  $('spf-motion').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    root.querySelectorAll('#spf-motion .chip').forEach(x => x.classList.toggle('on', x === c));
+    S.f.motion = c.dataset.v; apply();
+  });
+  $('spf-pct').addEventListener('input', e => { S.f.minPct = +e.target.value; $('spf-pctv').textContent = S.f.minPct + '%'; apply(); });
+  $('spf-min').addEventListener('input', e => { S.f.min = e.target.value; apply(); });
+  $('spf-max').addEventListener('input', e => { S.f.max = e.target.value; apply(); });
+  let qT; $('spf-q').addEventListener('input', e => { clearTimeout(qT); qT = setTimeout(() => { S.f.q = e.target.value.trim().toLowerCase(); apply(); }, 200); });
+  $('spf-sort').addEventListener('change', e => { S.f.sort = e.target.value; apply(); });
+  $('spf-reset').addEventListener('click', () => {
+    S.f.motion = 'all'; S.f.colors.clear(); S.f.minPct = 25; S.f.min = S.f.max = S.f.q = ''; S.f.sort = 'new';
+    root.querySelectorAll('#spf-motion .chip').forEach(x => x.classList.toggle('on', x.dataset.v === 'all'));
+    root.querySelectorAll('.sw').forEach(x => x.classList.remove('on'));
+    $('spf-pct').value = 25; $('spf-pctv').textContent = '25%';
+    $('spf-min').value = $('spf-max').value = $('spf-q').value = ''; $('spf-sort').value = 'new';
+    apply();
+  });
+
+  btn.addEventListener('click', () => {
+    root.classList.add('open');
+    if (!S.items.length) loadTypes(); else pump(); // resume colour checking
+  });
+  $('spf-x').addEventListener('click', () => root.classList.remove('open'));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') root.classList.remove('open'); });
+  $('spf-load').addEventListener('click', loadTypes);
+
+  // ---------- video previews ----------
+  // Mini-profiles / backgrounds are full-size videos; Chrome stalls if dozens play at once.
+  // So: only the first N on screen autoplay, the one under the mouse always plays, the rest show their poster.
+  let maxPlay = +(localStorage.getItem('spf_maxplay') ?? 6);
+  const visibleVids = new Set();
+  let hoverVid = null, schedQueued = false;
+  function scheduleVideos() {
+    if (schedQueued) return;
+    schedQueued = true;
+    requestAnimationFrame(() => {
+      schedQueued = false;
+      const pos = v => { const r = v.getBoundingClientRect(); return r.top * 10000 + r.left; };
+      const order = [...visibleVids].filter(v => v.isConnected).sort((a, b) => pos(a) - pos(b));
+      const allow = new Set(order.slice(0, maxPlay));
+      if (hoverVid && hoverVid.isConnected) allow.add(hoverVid);
+      for (const v of root.querySelectorAll('video[data-spf-vid]')) {
+        if (allow.has(v)) { if (v.paused) v.play().catch(() => {}); }
+        else if (!v.paused) v.pause();
+      }
+    });
+  }
+  const vidObs = new IntersectionObserver(es => {
+    for (const e of es) e.isIntersecting ? visibleVids.add(e.target) : visibleVids.delete(e.target);
+    scheduleVideos();
+  }, { root: root.querySelector('main') });
+  $('spf-maxplay').value = String(maxPlay);
+  $('spf-maxplay').addEventListener('change', e => {
+    maxPlay = +e.target.value;
+    try { localStorage.setItem('spf_maxplay', maxPlay); } catch {}
+    scheduleVideos();
+  });
+
+  // infinite scroll
+  // ---------- performance settings (remembered) ----------
+  const pref = (k, def) => { try { const v = localStorage.getItem(k); return v === null ? def : +v; } catch { return def; } };
+  const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  let pageSize = pref('spf_pagesize', 48);
+  let colorSpeed = pref('spf_colorspeed', 6);
+  $('spf-pagesize').value = String(pageSize);
+  $('spf-colorspeed').value = String(colorSpeed);
+  $('spf-pagesize').addEventListener('change', e => { pageSize = +e.target.value; setPref('spf_pagesize', pageSize); S.page = 0; S.pageKey = null; renderPage(true); });
+  $('spf-colorspeed').addEventListener('change', e => { colorSpeed = +e.target.value; setPref('spf_colorspeed', colorSpeed); pump(); });
+  root.addEventListener('click', e => {
+    if (e.target.closest('.pg-prev')) goPage(-1);
+    else if (e.target.closest('.pg-next')) goPage(1);
+  });
+
+  // ---------- data loading ----------
+  async function loadTypes() {
+    const want = [...S.f.types].filter(c => !S.loadedTypes.has(c));
+    if (!want.length) { $('spf-loadstat').textContent = 'Selected types are already loaded.'; return; }
+    $('spf-load').disabled = true;
+    for (const cls of want) {
+      let cursor = '', got = 0, total = '?';
+      do {
+        $('spf-loadstat').textContent = `Loading ${TYPE_NAME[cls]}s… ${got} / ${total}`;
+        const p = new URLSearchParams({ count: 1000, 'community_item_classes[0]': cls });
+        if (cursor) p.set('cursor', cursor);
+        let j;
+        try { j = await (await fetch(API + '?' + p)).json(); }
+        catch (e) { $('spf-loadstat').textContent = 'Load failed: ' + e.message; break; }
+        const r = j.response || {};
+        const defs = (r.definitions || []).filter(d => d.active !== false && d.community_item_data);
+        S.items.push(...defs);
+        got += (r.definitions || []).length; total = r.total_count ?? total;
+        cursor = r.next_cursor && (r.definitions || []).length ? r.next_cursor : '';
+        if (got % 5000 < 1000) apply(); // refresh grid now and then while loading big types
+      } while (cursor);
+      S.loadedTypes.add(cls);
+    }
+    $('spf-load').disabled = false;
+    $('spf-loadstat').textContent = `Loaded ${S.items.length.toLocaleString()} items.`;
+    await loadAppNames();
+    queueColors();
+    apply();
+  }
+
+  async function loadAppNames() {
+    const ids = [...new Set(S.items.map(d => d.appid))].filter(a => !(a in S.apps));
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      const input = { ids: chunk.map(appid => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: {} };
+      try {
+        const j = await (await fetch(APPS_API + '?input_json=' + encodeURIComponent(JSON.stringify(input)))).json();
+        for (const it of j.response?.store_items || []) if (it.name) S.apps[it.appid || it.id] = it.name;
+      } catch {}
+      chunk.forEach(a => { if (!(a in S.apps)) S.apps[a] = 'App ' + a; });
+    }
+  }
+
+  // ---------- colour analysis ----------
+  const SZ = 48; // big enough to keep thin frame borders
+  const cv = document.createElement('canvas'); cv.width = cv.height = SZ;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+
+  function analysisUrl(d) {
+    const c = d.community_item_data;
+    // Use the lightest still image for colour: animated GIFs / APNGs are 0.2–1 MB each.
+    // Avatars, frames and stickers: item_image_small is the animated file, item_image_large is a small still.
+    const f = STILL_IS_LARGE.has(d.community_item_class)
+      ? (c.item_image_large || c.item_image_small)
+      : (c.item_image_small || c.item_image_large);
+    return f ? IMG + d.appid + '/' + f : null;
+  }
+
+  function queueColors() {
+    S.queue = S.items.filter(d => !S.colors[d.defid] && analysisUrl(d));
+    S.queueTotal = S.queue.length;
+    pump();
+  }
+
+  function pump() {
+    // colour checking pauses while the panel is closed, so the normal shop isn't slowed down
+    while (root.classList.contains('open') && S.analyzing < colorSpeed && S.queue.length) {
+      const d = S.queue.shift();
+      S.analyzing++;
+      analyze(d).catch(() => {}).finally(() => {
+        S.analyzing--;
+        updateColorStat();
+        // refresh the results now and then while colours come in (at most every 2 s)
+        if (S.f.colors.size && Date.now() - (S.lastLive || 0) > 2000) { S.lastLive = Date.now(); apply(true); }
+        pump();
+      });
+    }
+    updateColorStat();
+  }
+
+  async function analyze(d) {
+    const blob = await (await fetch(analysisUrl(d))).blob();
+    const bmp = await createImageBitmap(blob);
+    cx.clearRect(0, 0, SZ, SZ);
+    cx.drawImage(bmp, 0, 0, SZ, SZ);
+    bmp.close && bmp.close();
+    const px = cx.getImageData(0, 0, SZ, SZ).data;
+    const counts = Object.fromEntries(COLOR_KEYS.map(k => [k, 0]));
+    let n = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] < 100) continue; // skip transparent pixels (frames, stickers)
+      counts[bucket(px[i], px[i + 1], px[i + 2])]++; n++;
+    }
+    const out = {};
+    if (n) for (const k of COLOR_KEYS) { const p = Math.round(counts[k] * 100 / n); if (p >= 3) out[k] = p; }
+    S.colors[d.defid] = out;
+    saveCache();
+  }
+
+  function bucket(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, dlt = mx - mn;
+    const s = dlt === 0 ? 0 : dlt / (1 - Math.abs(2 * l - 1));
+    if (l < 0.1) return 'black';
+    if (l > 0.93) return 'white';
+    if (s < 0.18) return l < 0.25 ? 'black' : l > 0.8 ? 'white' : 'gray';
+    let h;
+    if (mx === r) h = 60 * (((g - b) / dlt) % 6);
+    else if (mx === g) h = 60 * ((b - r) / dlt + 2);
+    else h = 60 * ((r - g) / dlt + 4);
+    if (h < 0) h += 360;
+    if (h >= 15 && h < 45 && l < 0.4) return 'brown';
+    if (h < 15 || h >= 345) return 'red';
+    if (h < 40) return 'orange';
+    if (h < 66) return 'yellow';
+    if (h < 160) return 'green';
+    if (h < 195) return 'teal';
+    if (h < 255) return 'blue';
+    if (h < 290) return 'purple';
+    return 'pink';
+  }
+
+  function updateColorStat() {
+    const total = S.items.length;
+    const done = S.items.filter(d => S.colors[d.defid]).length;
+    $('spf-colorstat').textContent = total ? `Colours analysed: ${done.toLocaleString()} / ${total.toLocaleString()}` +
+      (S.queue.length || S.analyzing ? ' (running…)' : ' ✓') : '';
+    $('spf-colorbar').style.width = total ? (done * 100 / total) + '%' : '0';
+  }
+
+  // ---------- filtering & rendering ----------
+  function colorScore(d) {
+    const c = S.colors[d.defid]; if (!c) return -1;
+    let best = 0; for (const k of S.f.colors) best = Math.max(best, c[k] || 0);
+    return best;
+  }
+
+  // every filter except colour
+  function matchesBasic(d) {
+    const f = S.f;
+    if (!f.types.has(d.community_item_class)) return false;
+    const a = !!d.community_item_data.animated;
+    if (f.motion === 'anim' && !a) return false;
+    if (f.motion === 'still' && a) return false;
+    const cost = +d.point_cost;
+    if (f.min !== '' && cost < +f.min) return false;
+    if (f.max !== '' && cost > +f.max) return false;
+    if (f.q) {
+      const hay = ((d.community_item_data.item_title || d.community_item_data.item_name || '') + ' ' + (S.apps[d.appid] || '')).toLowerCase();
+      if (!hay.includes(f.q)) return false;
+    }
+    return true;
+  }
+
+  function apply(keepScroll) {
+    const f = S.f;
+    const basic = S.items.filter(matchesBasic);
+    let list = f.colors.size ? basic.filter(d => colorScore(d) >= f.minPct) : basic;
+    const title = d => (d.community_item_data.item_title || d.community_item_data.item_name || '').toLowerCase();
+    const sorts = {
+      new: (a, b) => b.timestamp_created - a.timestamp_created,
+      old: (a, b) => a.timestamp_created - b.timestamp_created,
+      cheap: (a, b) => a.point_cost - b.point_cost,
+      dear: (a, b) => b.point_cost - a.point_cost,
+      name: (a, b) => title(a).localeCompare(title(b)),
+      color: (a, b) => colorScore(b) - colorScore(a),
+    };
+    list.sort(sorts[f.sort] || sorts.new);
+    S.filtered = list;
+
+    // colour-check what you're currently looking at first (current types + other filters, ignoring colour)
+    if (S.queue.length) {
+      const pri = d => f.types.has(d.community_item_class) ? (matchesBasic(d) ? 2 : 1) : 0;
+      S.queue.sort((a, b) => pri(b) - pri(a));
+    }
+
+    const pending = f.colors.size ? basic.filter(d => !S.colors[d.defid]).length : 0;
+    $('spf-count').textContent = `${list.length.toLocaleString()} matching items` +
+      (pending ? ` · ${pending.toLocaleString()} still being colour-checked, more may appear` : '');
+
+    if (!keepScroll) S.page = 0;
+    renderPage(!keepScroll);
+  }
+
+  // Only one page of cards exists at a time, so scrolling never piles up hundreds of GIFs/videos.
+  function renderPage(scrollTop) {
+    const pages = Math.max(1, Math.ceil(S.filtered.length / pageSize));
+    S.page = Math.min(Math.max(0, S.page), pages - 1);
+    const slice = S.filtered.slice(S.page * pageSize, (S.page + 1) * pageSize);
+    const key = slice.map(d => d.defid).join(',');
+
+    for (const p of root.querySelectorAll('.pager')) {
+      p.style.display = pages > 1 ? 'flex' : 'none';
+      p.querySelector('.pg-info').textContent = `Page ${S.page + 1} / ${pages}`;
+      p.querySelector('.pg-prev').disabled = S.page === 0;
+      p.querySelector('.pg-next').disabled = S.page >= pages - 1;
+    }
+
+    if (key === S.pageKey && !scrollTop) return; // same cards as before: don't rebuild (keeps videos playing)
+    S.pageKey = key;
+    vidObs.disconnect(); visibleVids.clear(); hoverVid = null;
+    const grid = $('spf-grid');
+    grid.innerHTML = '';
+    if (!slice.length) {
+      grid.innerHTML = `<div class="empty">${S.items.length ? 'Nothing matches these filters.' : 'Pick types and press “Load selected types”.'}</div>`;
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const d of slice) frag.appendChild(card(d));
+      grid.appendChild(frag);
+    }
+    if (scrollTop) root.querySelector('main').scrollTop = 0;
+  }
+
+  function goPage(delta) {
+    S.page += delta;
+    S.pageKey = null;
+    renderPage(true);
+  }
+
+  function card(d) {
+    const c = d.community_item_data, cls = d.community_item_class;
+    const a = document.createElement('a');
+    a.className = 'card' + ([3, 13, 17].includes(cls) ? ' wide' : '');
+    a.href = `https://store.steampowered.com/points/shop/app/${d.appid}/reward/${d.defid}`;
+    a.target = '_blank'; a.rel = 'noopener';
+    const base = IMG + d.appid + '/';
+    let media;
+    // small previews first; MP4 (H.264) decodes in hardware more often than WebM
+    const movie = c.item_movie_mp4_small || c.item_movie_webm_small || c.item_movie_mp4 || c.item_movie_webm;
+    const poster = c.item_image_large || c.item_image_small;
+    if (c.animated && movie) {
+      // animated backgrounds / mini-profiles / startup movies: muted looping preview, plays while on screen
+      media = `<video muted loop playsinline preload="none" data-spf-vid ${poster ? `poster="${base + poster}"` : ''} src="${base + movie}"></video>`;
+    } else if (c.animated && STILL_IS_LARGE.has(cls) && c.item_image_small) {
+      // animated avatar (GIF) / frame / sticker (APNG) live in item_image_small
+      media = `<img loading="lazy" src="${base + c.item_image_small}">`;
+    } else {
+      media = `<img loading="lazy" src="${base + (STILL_IS_LARGE.has(cls) ? poster : (c.item_image_large || c.item_image_small))}">`;
+    }
+    const cols = S.colors[d.defid];
+    const dots = cols ? Object.entries(cols).sort((x, y) => y[1] - x[1]).slice(0, 4)
+      .map(([k, p]) => `<i title="${k} ${p}%" style="background:${COLORS[k]}"></i>`).join('') : '';
+    const name = esc(c.item_title || c.item_name || 'Untitled');
+    a.innerHTML = `<div class="thumb">${media}</div>
+      <div class="info"><div class="nm" title="${name}">${name}</div>
+      <div class="gm">${esc(S.apps[d.appid] || '')}</div>
+      <div class="meta"><span class="pts">${(+d.point_cost).toLocaleString()} pts</span>
+      <span class="tag" title="${c.animated ? 'Animated' : 'Still'}">${SHORT[cls] || 'Item'}${c.animated ? ' ▶' : ''}</span><span class="dots">${dots}</span></div></div>`;
+    const v = a.querySelector('video[data-spf-vid]');
+    if (v) {
+      vidObs.observe(v);
+      a.addEventListener('mouseenter', () => { hoverVid = v; scheduleVideos(); });
+      a.addEventListener('mouseleave', () => { if (hoverVid === v) hoverVid = null; scheduleVideos(); });
+    }
+    return a;
+  }
+
+  function esc(s) { return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+})();
