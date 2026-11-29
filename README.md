@@ -27,13 +27,13 @@ Updates install automatically through Tampermonkey.
 
 ## How the colour filter works
 
-The first time you load a type, the script looks at a small still image of each item and works out its colours. This takes about a minute per few thousand items. Results are saved in your browser, so later visits are instant. Colour checking pauses while the panel is closed.
+When you pick a colour (or sort by colour), the script looks at a small still image of each item that matches your other filters and works out its colours. Results show up as they come in, at about a minute per few thousand items. They're saved in your browser, so later visits are instant. Colour checking pauses while the panel is closed.
 
-> **Tip:** Backgrounds (~64k) and Emoticons (~84k) are huge sets. Load them on their own and give the colour check time, or use the search and price filters first.
+> **Tip:** Backgrounds (~64k) and Emoticons (~84k) are huge sets. Narrow them down first (Animated / Still, price, search) so the colour check only has to look at what you care about.
 
 ## Privacy
 
-The script collects no data and sends nothing anywhere. It only reads Steam's public Points Shop data and images, and saves colour results in your own browser (`localStorage`).
+The script collects no data and sends nothing anywhere. It only reads Steam's public Points Shop data and images, and saves colour results and settings in your own browser (IndexedDB and `localStorage`).
 
 ## Disclaimer
 

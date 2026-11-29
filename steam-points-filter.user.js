@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam Points Shop Filter (ElTourist)
 // @namespace    eltourist
-// @version      1.5.0
+// @version      1.5.1
 // @description  Filter the Steam Points Shop by type, animated/still, colour, price, game and name.
 // @author       ElTourist (SamElTourist)
 // @homepageURL  https://github.com/SamElTourist/Steam-points-store-filter
@@ -22,8 +22,9 @@
   // ---------- config ----------
   const API = 'https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/';
   const APPS_API = 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/';
-  const IMG = 'https://shared.akamai.steamstatic.com/community_assets/images/items/';
+  const IMG = 'https://shared.fastly.steamstatic.com/community_assets/images/items/'; // the shop's CSP lets fetch() reach fastly, not akamai
   const CACHE_KEY = 'spf_colors_v2'; // v2: better black / white / grey detection
+  try { localStorage.removeItem('spf_colors'); } catch {} // v1 cache: unused, but it eats the ~5 MB storage quota
 
   const TYPES = [
     { cls: 15, label: 'Avatars' },
@@ -54,19 +55,47 @@
     apps: {},             // appid -> name
     adultApps: new Set(), // games Steam labels 'Adult Only Sexual Content' / 'Frequent Nudity or Sexual Content'
     adultHidden: 0,
-    colors: loadCache(),  // defid -> {color: pct}
+    colors: {},           // defid -> {color: pct}, filled from IndexedDB by cacheReady
     queue: [], analyzing: 0,
     filtered: [], page: 0, pageKey: null,
     f: { types: new Set([15, 14]), motion: 'all', colors: new Set(), colorMode: 'together', minPct: 25,
          min: '', max: '', q: '', sort: 'new' },
   };
 
-  function loadCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); } catch { return {}; } }
-  let saveT;
-  function saveCache() {
-    clearTimeout(saveT);
-    saveT = setTimeout(() => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(S.colors)); } catch {} }, 1500);
+  // Colour results live in IndexedDB: localStorage stops at ~5 MB, and Backgrounds + Emoticons
+  // (~150k items at ~50 bytes each) go past that, after which nothing would save at all.
+  const DB = new Promise(res => {
+    try {
+      const r = indexedDB.open('spf', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => res(null);
+    } catch { res(null); }
+  });
+  const idb = (db, mode, fn) => new Promise(res => {
+    const tx = db.transaction('kv', mode), q = fn(tx.objectStore('kv'));
+    tx.oncomplete = () => res(q.result);
+    tx.onerror = tx.onabort = () => res(undefined);
+  });
+  const cacheReady = DB.then(async db => {
+    let old = null; try { old = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch {}
+    const saved = db ? await idb(db, 'readonly', s => s.get(CACHE_KEY)) : null;
+    S.colors = Object.assign({}, old, saved, S.colors);
+    if (db && old) { // one-time move out of localStorage (1.5.0)
+      await idb(db, 'readwrite', s => s.put(S.colors, CACHE_KEY));
+      try { localStorage.removeItem(CACHE_KEY); } catch {}
+    }
+  });
+  // Write at most every 10 s while colours come in, and straight away when the panel closes or the page is left.
+  let saveT = null;
+  function writeCache() {
+    clearTimeout(saveT); saveT = null;
+    cacheReady.then(() => DB).then(db => db ? idb(db, 'readwrite', s => s.put(S.colors, CACHE_KEY))
+                     : localStorage.setItem(CACHE_KEY, JSON.stringify(S.colors))).catch(() => {});
   }
+  function saveCache() { if (!saveT) saveT = setTimeout(writeCache, 10000); }
+  function flushCache() { if (saveT) writeCache(); }
+  window.addEventListener('pagehide', flushCache);
 
   // ---------- styles ----------
   const css = `
@@ -223,9 +252,11 @@
     root.querySelectorAll('#spf-motion .chip').forEach(x => x.classList.toggle('on', x === c));
     S.f.motion = c.dataset.v; apply();
   });
-  $('spf-pct').addEventListener('input', e => { S.f.minPct = +e.target.value; $('spf-pctv').textContent = S.f.minPct + '%'; apply(); });
-  $('spf-min').addEventListener('input', e => { S.f.min = e.target.value; apply(); });
-  $('spf-max').addEventListener('input', e => { S.f.max = e.target.value; apply(); });
+  let applyRaf = 0; // slider drags and typing fire many events per frame: refresh once per frame
+  const applySoon = () => { if (!applyRaf) applyRaf = requestAnimationFrame(() => { applyRaf = 0; apply(); }); };
+  $('spf-pct').addEventListener('input', e => { S.f.minPct = +e.target.value; $('spf-pctv').textContent = S.f.minPct + '%'; applySoon(); });
+  $('spf-min').addEventListener('input', e => { S.f.min = e.target.value; applySoon(); });
+  $('spf-max').addEventListener('input', e => { S.f.max = e.target.value; applySoon(); });
   let qT; $('spf-q').addEventListener('input', e => { clearTimeout(qT); qT = setTimeout(() => { S.f.q = e.target.value.trim().toLowerCase(); apply(); }, 200); });
   $('spf-sort').addEventListener('change', e => { S.f.sort = e.target.value; apply(); });
   $('spf-reset').addEventListener('click', () => {
@@ -270,6 +301,7 @@
     btn.style.display = '';
     for (const v of root.querySelectorAll('video')) v.pause(); // stop previews too
     resumeSteamPage();
+    flushCache();
   }
   btn.addEventListener('click', openPanel);
   $('spf-x').addEventListener('click', closePanel);
@@ -308,7 +340,6 @@
     scheduleVideos();
   });
 
-  // infinite scroll
   // ---------- performance settings (remembered) ----------
   const pref = (k, def) => { try { const v = localStorage.getItem(k); return v === null ? def : +v; } catch { return def; } };
   const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
@@ -335,7 +366,10 @@
   async function loadTypes() {
     const want = [...S.f.types].filter(c => !S.loadedTypes.has(c));
     if (!want.length) { $('spf-loadstat').textContent = 'Selected types are already loaded.'; return; }
+    if ($('spf-load').disabled) return; // a load is already running
     $('spf-load').disabled = true;
+    await cacheReady; // so saved colours aren't downloaded again
+    let error = '';
     for (const cls of want) {
       let cursor = '', got = 0, total = '?';
       do {
@@ -343,8 +377,14 @@
         const p = new URLSearchParams({ count: 1000, 'community_item_classes[0]': cls });
         if (cursor) p.set('cursor', cursor);
         let j;
-        try { j = await (await fetch(API + '?' + p)).json(); }
-        catch (e) { $('spf-loadstat').textContent = 'Load failed: ' + e.message; break; }
+        try {
+          const res = await fetch(API + '?' + p);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          j = await res.json();
+        } catch (e) {
+          error = `Loading ${TYPE_NAME[cls]}s failed (${e.message}). Press “Load selected types” to try again.`;
+          break;
+        }
         const r = j.response || {};
         const defs = (r.definitions || []).filter(d => d.active !== false && d.community_item_data);
         S.items.push(...defs);
@@ -352,11 +392,12 @@
         cursor = r.next_cursor && (r.definitions || []).length ? r.next_cursor : '';
         apply(got !== (r.definitions || []).length); // show results (and start colour checks) as pages arrive
       } while (cursor);
+      if (error) { S.items = S.items.filter(d => d.community_item_class !== cls); break; } // drop the partial type so a retry starts clean
       S.loadedTypes.add(cls);
       apply(true);
     }
     $('spf-load').disabled = false;
-    $('spf-loadstat').textContent = `Loaded ${S.items.length.toLocaleString()} items.`;
+    $('spf-loadstat').textContent = error || `Loaded ${S.items.length.toLocaleString()} items.`;
     apply(true);
     await loadAppNames();   // game names fill in afterwards
     S.pageKey = null;       // force the current page to redraw with names
@@ -365,22 +406,28 @@
 
   async function loadAppNames() {
     const ids = [...new Set(S.items.map(d => d.appid))].filter(a => !(a in S.apps));
-    for (let i = 0; i < ids.length; i += 200) {
-      const chunk = ids.slice(i, i + 200);
-      const input = { ids: chunk.map(appid => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: {} };
-      try {
-        const j = await (await fetch(APPS_API + '?input_json=' + encodeURIComponent(JSON.stringify(input)))).json();
-        for (const it of j.response?.store_items || []) {
-          const id = it.appid || it.id;
-          if (it.name) S.apps[id] = it.name;
-          // 3 = Adult Only Sexual Content, 4 = Frequent Nudity or Sexual Content
-          // (1 = "Some Nudity" is skipped: it also tags mainstream games like The Witcher 3 or Cyberpunk 2077)
-          if ((it.content_descriptorids || []).some(x => x === 3 || x === 4)) S.adultApps.add(id);
-        }
-      } catch {}
-      chunk.forEach(a => { if (!(a in S.apps)) S.apps[a] = 'App ' + a; });
-      apply(true);
-    }
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
+    // 4 requests at a time: Backgrounds alone span ~14k games, ~0.5 s per request of 200
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      for (let chunk; (chunk = chunks.shift());) await loadAppChunk(chunk);
+    }));
+  }
+
+  async function loadAppChunk(chunk) {
+    const input = { ids: chunk.map(appid => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: {} };
+    try {
+      const j = await (await fetch(APPS_API + '?input_json=' + encodeURIComponent(JSON.stringify(input)))).json();
+      for (const it of j.response?.store_items || []) {
+        const id = it.appid || it.id;
+        if (it.name) S.apps[id] = it.name;
+        // 3 = Adult Only Sexual Content, 4 = Frequent Nudity or Sexual Content
+        // (1 = "Some Nudity" is skipped: it also tags mainstream games like The Witcher 3 or Cyberpunk 2077)
+        if ((it.content_descriptorids || []).some(x => x === 3 || x === 4)) S.adultApps.add(id);
+      }
+    } catch {}
+    chunk.forEach(a => { if (!(a in S.apps)) S.apps[a] = 'App ' + a; });
+    apply(true);
   }
 
   // ---------- colour analysis ----------
@@ -415,8 +462,9 @@
       analyze(d).catch(() => failed.add(d.defid)).finally(() => {
         S.analyzing--; inflight.delete(d.defid);
         updateColorStat();
-        // refresh the results now and then while colours come in (at most every 2 s)
-        if (S.f.colors.size && Date.now() - (S.lastLive || 0) > 2000) { S.lastLive = Date.now(); apply(true); }
+        // refresh the results now and then while colours come in (at most every 2 s), and once more when all are done
+        const idle = !S.queue.length && !S.analyzing;
+        if (S.f.colors.size && (idle || Date.now() - (S.lastLive || 0) > 2000)) { S.lastLive = Date.now(); apply(true); }
         pump();
       });
     }
@@ -469,7 +517,14 @@
     return 'pink';
   }
 
+  // Counting means a pass over every matching item (~5 ms for 64k), so it runs at most 4 times a second,
+  // not after each of the thousands of checks.
+  let statT = null;
   function updateColorStat() {
+    if (!statT) statT = setTimeout(drawColorStat, 250);
+  }
+  function drawColorStat() {
+    statT = null;
     const list = S.basicList || [];
     const total = list.length;
     let done = 0; for (const d of list) if (S.colors[d.defid]) done++;
@@ -503,10 +558,26 @@
   }
 
   const ADULT_WORDS = /\b(sex|sexy|lust|lusty|xxx|nsfw|hentai|porn|porno|nude|nudes|naked|erotic|erotica|milf|horny|fetish|bdsm|orgasm|whore|cum|lewd|uncensored)\b|18\+|🔞/i;
+  // Lowercased "item name + game name" and its adult-word test, kept per item once the game
+  // name is known: re-testing the regex on 64k items cost ~23 ms on every refresh.
+  const textCache = new WeakMap(), wordCache = new WeakMap();
+  function itemText(d) {
+    let t = textCache.get(d);
+    if (t === undefined) {
+      const c = d.community_item_data;
+      t = ((c.item_title || c.item_name || '') + ' ' + (S.apps[d.appid] || '')).toLowerCase();
+      if (d.appid in S.apps) textCache.set(d, t);
+    }
+    return t;
+  }
   function isAdult(d) {
     if (S.adultApps.has(d.appid)) return true;
-    const c = d.community_item_data;
-    return ADULT_WORDS.test((c.item_title || c.item_name || '') + ' ' + (S.apps[d.appid] || ''));
+    let hit = wordCache.get(d);
+    if (hit === undefined) {
+      hit = ADULT_WORDS.test(itemText(d));
+      if (d.appid in S.apps) wordCache.set(d, hit);
+    }
+    return hit;
   }
 
   // every filter except colour
@@ -519,10 +590,7 @@
     const cost = +d.point_cost;
     if (f.min !== '' && cost < +f.min) return false;
     if (f.max !== '' && cost > +f.max) return false;
-    if (f.q) {
-      const hay = ((d.community_item_data.item_title || d.community_item_data.item_name || '') + ' ' + (S.apps[d.appid] || '')).toLowerCase();
-      if (!hay.includes(f.q)) return false;
-    }
+    if (f.q && !itemText(d).includes(f.q)) return false;
     if (f.adult !== 'show') {
       const adult = isAdult(d);
       if (f.adult === 'hide' && adult) { S.adultHidden++; return false; }
@@ -536,7 +604,9 @@
     S.adultHidden = 0;
     const basic = S.items.filter(matchesBasic);
     const adultHidden = S.adultHidden;
-    let list = f.colors.size ? basic.filter(d => colorScore(d) >= f.minPct) : basic;
+    const usesColour = f.colors.size > 0 || f.sort === 'color';
+    const scores = usesColour ? new Map(basic.map(d => [d, colorScore(d)])) : null; // once per item, not per comparison
+    let list = f.colors.size ? basic.filter(d => scores.get(d) >= f.minPct) : basic;
     const title = d => (d.community_item_data.item_title || d.community_item_data.item_name || '').toLowerCase();
     const sorts = {
       new: (a, b) => b.timestamp_created - a.timestamp_created,
@@ -544,16 +614,17 @@
       cheap: (a, b) => a.point_cost - b.point_cost,
       dear: (a, b) => b.point_cost - a.point_cost,
       name: (a, b) => title(a).localeCompare(title(b)),
-      color: (a, b) => colorScore(b) - colorScore(a),
+      color: (a, b) => scores.get(b) - scores.get(a),
     };
     list.sort(sorts[f.sort] || sorts.new);
     S.filtered = list;
 
-    // colour-check exactly what matches the other filters, in the order it's shown
-    S.basicList = basic;
-    queueColors(basic);
+    // Colour-check exactly what matches the other filters, in the order it's shown, and only once a
+    // colour is in use: with no colour picked, all 64k backgrounds would mean ~7 GB of downloads.
+    S.basicList = usesColour ? basic : [];
+    queueColors(S.basicList);
 
-    const pending = f.colors.size ? basic.filter(d => !S.colors[d.defid]).length : 0;
+    const pending = f.colors.size ? basic.filter(d => !S.colors[d.defid] && !failed.has(d.defid)).length : 0;
     $('spf-count').textContent = `${list.length.toLocaleString()} matching items` +
       (pending ? ` · ${pending.toLocaleString()} still being colour-checked, more may appear` : '') +
       (f.adult === 'hide' && adultHidden ? ` · ${adultHidden.toLocaleString()} hidden as 18+` : '');
