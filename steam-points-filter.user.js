@@ -19,12 +19,11 @@
   if (window.__spfLoaded) return;
   window.__spfLoaded = true;
 
-  // ---------- config ----------
   const API = 'https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/';
   const APPS_API = 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/';
-  const IMG = 'https://shared.fastly.steamstatic.com/community_assets/images/items/'; // the shop's CSP lets fetch() reach fastly, not akamai
-  const CACHE_KEY = 'spf_colors_v2'; // v2: better black / white / grey detection
-  try { localStorage.removeItem('spf_colors'); } catch {} // v1 cache: unused, but it eats the ~5 MB storage quota
+  const IMG = 'https://shared.fastly.steamstatic.com/community_assets/images/items/';
+  const CACHE_KEY = 'spf_colors_v2';
+  try { localStorage.removeItem('spf_colors'); } catch {}
 
   const TYPES = [
     { cls: 15, label: 'Avatars' },
@@ -38,7 +37,7 @@
     { cls: 17, label: 'Startup Movies' },
   ];
   const TYPE_NAME = Object.fromEntries(TYPES.map(t => [t.cls, t.label.replace(/s$/, '')]));
-  const STILL_IS_LARGE = new Set([15, 14, 11]); // avatar, frame, sticker
+  const STILL_IS_LARGE = new Set([15, 14, 11]);
   const SHORT = { 15: 'Avatar', 14: 'Frame', 3: 'BG', 13: 'Mini', 11: 'Sticker', 12: 'Effect', 4: 'Emote', 16: 'Keys', 17: 'Movie' };
 
   const COLORS = {
@@ -48,22 +47,19 @@
   };
   const COLOR_KEYS = Object.keys(COLORS);
 
-  // ---------- state ----------
   const S = {
-    items: [],            // loaded definitions
+    items: [],
     loadedTypes: new Set(),
-    apps: {},             // appid -> name
-    adultApps: new Set(), // games Steam labels 'Adult Only Sexual Content' / 'Frequent Nudity or Sexual Content'
+    apps: {},
+    adultApps: new Set(),
     adultHidden: 0,
-    colors: {},           // defid -> {color: pct}, filled from IndexedDB by cacheReady
+    colors: {},
     queue: [], analyzing: 0,
     filtered: [], page: 0, pageKey: null,
     f: { types: new Set([15, 14]), motion: 'all', colors: new Set(), colorMode: 'together', minPct: 25,
          min: '', max: '', q: '', sort: 'new' },
   };
 
-  // Colour results live in IndexedDB: localStorage stops at ~5 MB, and Backgrounds + Emoticons
-  // (~150k items at ~50 bytes each) go past that, after which nothing would save at all.
   const DB = new Promise(res => {
     try {
       const r = indexedDB.open('spf', 1);
@@ -81,12 +77,11 @@
     let old = null; try { old = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch {}
     const saved = db ? await idb(db, 'readonly', s => s.get(CACHE_KEY)) : null;
     S.colors = Object.assign({}, old, saved, S.colors);
-    if (db && old) { // one-time move out of localStorage (1.5.0)
+    if (db && old) {
       await idb(db, 'readwrite', s => s.put(S.colors, CACHE_KEY));
       try { localStorage.removeItem(CACHE_KEY); } catch {}
     }
   });
-  // Write at most every 10 s while colours come in, and straight away when the panel closes or the page is left.
   let saveT = null;
   function writeCache() {
     clearTimeout(saveT); saveT = null;
@@ -97,7 +92,6 @@
   function flushCache() { if (saveT) writeCache(); }
   window.addEventListener('pagehide', flushCache);
 
-  // ---------- styles ----------
   const css = `
   #spf-btn{position:fixed;right:22px;bottom:22px;z-index:99998;background:linear-gradient(135deg,#1a9fff,#7b2ff7);
     color:#fff;border:0;border-radius:24px;padding:12px 18px;font:600 14px "Motiva Sans",Arial;cursor:pointer;
@@ -154,7 +148,6 @@
   `;
   document.head.appendChild(Object.assign(document.createElement('style'), { textContent: css }));
 
-  // ---------- UI ----------
   const btn = Object.assign(document.createElement('button'), { id: 'spf-btn', textContent: '🎨 Filter Shop' });
   document.body.appendChild(btn);
 
@@ -219,7 +212,6 @@
   document.body.appendChild(root);
   const $ = id => root.querySelector('#' + id);
 
-  // type chips
   $('spf-types').innerHTML = TYPES.map(t =>
     `<span class="chip ${S.f.types.has(t.cls) ? 'on' : ''}" data-c="${t.cls}">${t.label}</span>`).join('');
   $('spf-types').addEventListener('click', e => {
@@ -230,7 +222,6 @@
     apply();
   });
 
-  // colour swatches
   $('spf-colors').innerHTML = COLOR_KEYS.map(k =>
     `<span class="sw" data-k="${k}" title="${k}" style="background:${COLORS[k]}"></span>`).join('') +
     `<span class="sw bw" data-k="bw" title="Black & white: mostly black, white and grey, with both black and white in it"></span>`;
@@ -252,7 +243,7 @@
     root.querySelectorAll('#spf-motion .chip').forEach(x => x.classList.toggle('on', x === c));
     S.f.motion = c.dataset.v; apply();
   });
-  let applyRaf = 0; // slider drags and typing fire many events per frame: refresh once per frame
+  let applyRaf = 0;
   const applySoon = () => { if (!applyRaf) applyRaf = requestAnimationFrame(() => { applyRaf = 0; apply(); }); };
   $('spf-pct').addEventListener('input', e => { S.f.minPct = +e.target.value; $('spf-pctv').textContent = S.f.minPct + '%'; applySoon(); });
   $('spf-min').addEventListener('input', e => { S.f.min = e.target.value; applySoon(); });
@@ -269,15 +260,13 @@
     apply();
   });
 
-  // While the panel is open, hide the Steam page behind it so the browser stops
-  // drawing and animating it (its GIFs, videos and carousels). Restored on close.
   const hiddenPage = [];
   function suspendSteamPage() {
     for (const el of document.body.children) {
       if (el === root || el === btn || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
       hiddenPage.push([el, el.style.getPropertyValue('display'), el.style.getPropertyPriority('display')]);
       el.querySelectorAll('video').forEach(v => { if (!v.paused) { v.pause(); v.dataset.spfResume = '1'; } });
-      el.style.setProperty('display', 'none', 'important'); // beats Steam's own !important rules
+      el.style.setProperty('display', 'none', 'important');
     }
     document.documentElement.style.overflow = 'hidden';
   }
@@ -293,13 +282,13 @@
     root.classList.add('open');
     btn.style.display = 'none';
     suspendSteamPage();
-    if (!S.items.length) loadTypes(); else { pump(); scheduleVideos(); } // resume colour checking + previews
+    if (!S.items.length) loadTypes(); else { pump(); scheduleVideos(); }
   }
   function closePanel() {
     if (!root.classList.contains('open')) return;
     root.classList.remove('open');
     btn.style.display = '';
-    for (const v of root.querySelectorAll('video')) v.pause(); // stop previews too
+    for (const v of root.querySelectorAll('video')) v.pause();
     resumeSteamPage();
     flushCache();
   }
@@ -308,9 +297,6 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
   $('spf-load').addEventListener('click', loadTypes);
 
-  // ---------- video previews ----------
-  // Mini-profiles / backgrounds are full-size videos; Chrome stalls if dozens play at once.
-  // So: only the first N on screen autoplay, the one under the mouse always plays, the rest show their poster.
   let maxPlay = +(localStorage.getItem('spf_maxplay') ?? 6);
   const visibleVids = new Set();
   let hoverVid = null, schedQueued = false;
@@ -340,7 +326,6 @@
     scheduleVideos();
   });
 
-  // ---------- performance settings (remembered) ----------
   const pref = (k, def) => { try { const v = localStorage.getItem(k); return v === null ? def : +v; } catch { return def; } };
   const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
   const ADULT_MODES = ['hide', 'show', 'only'];
@@ -362,13 +347,12 @@
     else if (e.target.closest('.pg-next')) goPage(1);
   });
 
-  // ---------- data loading ----------
   async function loadTypes() {
     const want = [...S.f.types].filter(c => !S.loadedTypes.has(c));
     if (!want.length) { $('spf-loadstat').textContent = 'Selected types are already loaded.'; return; }
-    if ($('spf-load').disabled) return; // a load is already running
+    if ($('spf-load').disabled) return;
     $('spf-load').disabled = true;
-    await cacheReady; // so saved colours aren't downloaded again
+    await cacheReady;
     let error = '';
     for (const cls of want) {
       let cursor = '', got = 0, total = '?';
@@ -390,17 +374,17 @@
         S.items.push(...defs);
         got += (r.definitions || []).length; total = r.total_count ?? total;
         cursor = r.next_cursor && (r.definitions || []).length ? r.next_cursor : '';
-        apply(got !== (r.definitions || []).length); // show results (and start colour checks) as pages arrive
+        apply(got !== (r.definitions || []).length);
       } while (cursor);
-      if (error) { S.items = S.items.filter(d => d.community_item_class !== cls); break; } // drop the partial type so a retry starts clean
+      if (error) { S.items = S.items.filter(d => d.community_item_class !== cls); break; }
       S.loadedTypes.add(cls);
       apply(true);
     }
     $('spf-load').disabled = false;
     $('spf-loadstat').textContent = error || `Loaded ${S.items.length.toLocaleString()} items.`;
     apply(true);
-    await loadAppNames();   // game names fill in afterwards
-    S.pageKey = null;       // force the current page to redraw with names
+    await loadAppNames();
+    S.pageKey = null;
     apply(true);
   }
 
@@ -408,7 +392,6 @@
     const ids = [...new Set(S.items.map(d => d.appid))].filter(a => !(a in S.apps));
     const chunks = [];
     for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
-    // 4 requests at a time: Backgrounds alone span ~14k games, ~0.5 s per request of 200
     await Promise.all(Array.from({ length: 4 }, async () => {
       for (let chunk; (chunk = chunks.shift());) await loadAppChunk(chunk);
     }));
@@ -421,8 +404,6 @@
       for (const it of j.response?.store_items || []) {
         const id = it.appid || it.id;
         if (it.name) S.apps[id] = it.name;
-        // 3 = Adult Only Sexual Content, 4 = Frequent Nudity or Sexual Content
-        // (1 = "Some Nudity" is skipped: it also tags mainstream games like The Witcher 3 or Cyberpunk 2077)
         if ((it.content_descriptorids || []).some(x => x === 3 || x === 4)) S.adultApps.add(id);
       }
     } catch {}
@@ -430,23 +411,18 @@
     apply(true);
   }
 
-  // ---------- colour analysis ----------
-  const SZ = 48; // big enough to keep thin frame borders
+  const SZ = 48;
   const cv = document.createElement('canvas'); cv.width = cv.height = SZ;
   const cx = cv.getContext('2d', { willReadFrequently: true });
 
   function analysisUrl(d) {
     const c = d.community_item_data;
-    // Use the lightest still image for colour: animated GIFs / APNGs are 0.2–1 MB each.
-    // Avatars, frames and stickers: item_image_small is the animated file, item_image_large is a small still.
     const f = STILL_IS_LARGE.has(d.community_item_class)
       ? (c.item_image_large || c.item_image_small)
       : (c.item_image_small || c.item_image_large);
     return f ? IMG + d.appid + '/' + f : null;
   }
 
-  // Only the items that match the current non-colour filters get colour-checked (a background
-  // image is ~120 KB, so checking all 64k backgrounds would be ~7 GB). apply() rebuilds this queue.
   const inflight = new Set(), failed = new Set();
   function queueColors(basic) {
     S.queue = basic.filter(d => !S.colors[d.defid] && !inflight.has(d.defid) && !failed.has(d.defid) && analysisUrl(d));
@@ -454,7 +430,6 @@
   }
 
   function pump() {
-    // colour checking pauses while the panel is closed, so the normal shop isn't slowed down
     while (root.classList.contains('open') && S.analyzing < colorSpeed && S.queue.length) {
       const d = S.queue.shift();
       if (S.colors[d.defid] || inflight.has(d.defid)) continue;
@@ -462,7 +437,6 @@
       analyze(d).catch(() => failed.add(d.defid)).finally(() => {
         S.analyzing--; inflight.delete(d.defid);
         updateColorStat();
-        // refresh the results now and then while colours come in (at most every 2 s), and once more when all are done
         const idle = !S.queue.length && !S.analyzing;
         if (S.f.colors.size && (idle || Date.now() - (S.lastLive || 0) > 2000)) { S.lastLive = Date.now(); apply(true); }
         pump();
@@ -481,7 +455,7 @@
     const counts = Object.fromEntries(COLOR_KEYS.map(k => [k, 0]));
     let n = 0;
     for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] < 100) continue; // skip transparent pixels (frames, stickers)
+      if (px[i + 3] < 100) continue;
       counts[bucket(px[i], px[i + 1], px[i + 2])]++; n++;
     }
     const out = {};
@@ -493,9 +467,7 @@
   function bucket(r, g, b) {
     r /= 255; g /= 255; b /= 255;
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b), dlt = mx - mn, l = (mx + mn) / 2;
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;   // perceived brightness
-    // Neutral (black / white / grey) is decided by chroma (max - min), which, unlike HSL
-    // saturation, doesn't blow up for very dark or very light pixels.
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     if (mx < 0.13 || (lum < 0.10 && dlt < 0.20)) return 'black';
     if (lum > 0.90 && dlt < 0.16) return 'white';
     if (dlt < 0.10 || (dlt < 0.14 && (lum < 0.22 || lum > 0.80))) {
@@ -517,8 +489,6 @@
     return 'pink';
   }
 
-  // Counting means a pass over every matching item (~5 ms for 64k), so it runs at most 4 times a second,
-  // not after each of the thousands of checks.
   let statT = null;
   function updateColorStat() {
     if (!statT) statT = setTimeout(drawColorStat, 250);
@@ -533,8 +503,6 @@
     $('spf-colorbar').style.width = total ? (done * 100 / total) + '%' : '0';
   }
 
-  // ---------- filtering & rendering ----------
-  // share (0-100) of one swatch in an item; 'bw' = black + white + grey, only if both black and white are present
   function share(c, k) {
     if (k !== 'bw') return c[k] || 0;
     const bk = c.black || 0, wh = c.white || 0;
@@ -547,7 +515,6 @@
       let best = 0; for (const k of keys) best = Math.max(best, share(c, k));
       return best;
     }
-    // Together: every picked colour must be clearly there, and together they must cover the image
     const parts = new Set();
     for (const k of keys) {
       if (share(c, k) < 8) return 0;
@@ -558,8 +525,6 @@
   }
 
   const ADULT_WORDS = /\b(sex|sexy|lust|lusty|xxx|nsfw|hentai|porn|porno|nude|nudes|naked|erotic|erotica|milf|horny|fetish|bdsm|orgasm|whore|cum|lewd|uncensored)\b|18\+|🔞/i;
-  // Lowercased "item name + game name" and its adult-word test, kept per item once the game
-  // name is known: re-testing the regex on 64k items cost ~23 ms on every refresh.
   const textCache = new WeakMap(), wordCache = new WeakMap();
   function itemText(d) {
     let t = textCache.get(d);
@@ -580,7 +545,6 @@
     return hit;
   }
 
-  // every filter except colour
   function matchesBasic(d) {
     const f = S.f;
     if (!f.types.has(d.community_item_class)) return false;
@@ -605,7 +569,7 @@
     const basic = S.items.filter(matchesBasic);
     const adultHidden = S.adultHidden;
     const usesColour = f.colors.size > 0 || f.sort === 'color';
-    const scores = usesColour ? new Map(basic.map(d => [d, colorScore(d)])) : null; // once per item, not per comparison
+    const scores = usesColour ? new Map(basic.map(d => [d, colorScore(d)])) : null;
     let list = f.colors.size ? basic.filter(d => scores.get(d) >= f.minPct) : basic;
     const title = d => (d.community_item_data.item_title || d.community_item_data.item_name || '').toLowerCase();
     const sorts = {
@@ -619,8 +583,6 @@
     list.sort(sorts[f.sort] || sorts.new);
     S.filtered = list;
 
-    // Colour-check exactly what matches the other filters, in the order it's shown, and only once a
-    // colour is in use: with no colour picked, all 64k backgrounds would mean ~7 GB of downloads.
     S.basicList = usesColour ? basic : [];
     queueColors(S.basicList);
 
@@ -633,7 +595,6 @@
     renderPage(!keepScroll);
   }
 
-  // Only one page of cards exists at a time, so scrolling never piles up hundreds of GIFs/videos.
   function renderPage(scrollTop) {
     const pages = Math.max(1, Math.ceil(S.filtered.length / pageSize));
     S.page = Math.min(Math.max(0, S.page), pages - 1);
@@ -647,7 +608,7 @@
       p.querySelector('.pg-next').disabled = S.page >= pages - 1;
     }
 
-    if (key === S.pageKey && !scrollTop) return; // same cards as before: don't rebuild (keeps videos playing)
+    if (key === S.pageKey && !scrollTop) return;
     S.pageKey = key;
     vidObs.disconnect(); visibleVids.clear(); hoverVid = null;
     const grid = $('spf-grid');
@@ -676,14 +637,11 @@
     a.target = '_blank'; a.rel = 'noopener';
     const base = IMG + d.appid + '/';
     let media;
-    // small previews first; MP4 (H.264) decodes in hardware more often than WebM
     const movie = c.item_movie_mp4_small || c.item_movie_webm_small || c.item_movie_mp4 || c.item_movie_webm;
     const poster = c.item_image_large || c.item_image_small;
     if (c.animated && movie) {
-      // animated backgrounds / mini-profiles / startup movies: muted looping preview, plays while on screen
       media = `<video muted loop playsinline preload="none" data-spf-vid ${poster ? `poster="${base + poster}"` : ''} src="${base + movie}"></video>`;
     } else if (c.animated && STILL_IS_LARGE.has(cls) && c.item_image_small) {
-      // animated avatar (GIF) / frame / sticker (APNG) live in item_image_small
       media = `<img loading="lazy" src="${base + c.item_image_small}">`;
     } else {
       media = `<img loading="lazy" src="${base + (STILL_IS_LARGE.has(cls) ? poster : (c.item_image_large || c.item_image_small))}">`;
