@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Steam Points Shop Filter (ElTourist)
 // @namespace    eltourist
-// @version      1.5.1
+// @version      1.5.2
 // @description  Filter the Steam Points Shop by type, animated/still, colour, price, game and name.
 // @author       ElTourist (SamElTourist)
-// @homepageURL  https://github.com/SamElTourist/Steam-points-store-filter
-// @supportURL   https://github.com/SamElTourist/Steam-points-store-filter/issues
-// @updateURL    https://raw.githubusercontent.com/SamElTourist/Steam-points-store-filter/main/steam-points-filter.user.js
-// @downloadURL  https://raw.githubusercontent.com/SamElTourist/Steam-points-store-filter/main/steam-points-filter.user.js
+// @homepageURL  https://github.com/SamElTourist/Steam-Points-Shop
+// @supportURL   https://github.com/SamElTourist/Steam-Points-Shop/issues
+// @updateURL    https://raw.githubusercontent.com/SamElTourist/Steam-Points-Shop/main/steam-points-filter.user.js
+// @downloadURL  https://raw.githubusercontent.com/SamElTourist/Steam-Points-Shop/main/steam-points-filter.user.js
 // @license      MIT
 // @match        https://store.steampowered.com/points/*
 // @grant        none

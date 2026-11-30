@@ -7,7 +7,7 @@ A userscript that adds a proper filter panel to the [Steam Points Shop](https://
 ## Install
 
 1. Install the **[Tampermonkey](https://www.tampermonkey.net/)** extension (Chrome, Edge, Firefox, Opera).
-2. Click **[➜ Install Points Shop Filter](https://raw.githubusercontent.com/SamElTourist/Steam-points-store-filter/main/steam-points-filter.user.js)** and press **Install** in the Tampermonkey tab that opens.
+2. Click **[➜ Install Points Shop Filter](https://raw.githubusercontent.com/SamElTourist/Steam-Points-Shop/main/steam-points-filter.user.js)** and press **Install** in the Tampermonkey tab that opens.
 3. Open the [Points Shop](https://store.steampowered.com/points/shop) and click the **🎨 Filter Shop** button in the bottom-right corner.
 
 Updates install automatically through Tampermonkey.
